@@ -22,7 +22,7 @@
 <div id="info">
   <b>Haus Rundgang</b><br>
   Vision Pro: unten auf „Enter VR“ tippen. Im Raum zeigen und tippen (Finger zusammen) teleportiert dich.
-  Tafel: oben Geschoss wählen, unten ← ↑ ↓ → = 1 m Schritt in Blickrichtung. Pfeil halten = weiterlaufen. Bleibt in der Vision Pro möglichst an Ort und Stelle: wer sich weit vom Startpunkt wegbewegt, bekommt vom System die Umgebung ausgeblendet.<br>
+  Tafel: oben Geschoss wählen, unten ← ↑ ↓ → = 1 m Schritt in Blickrichtung. Pfeil halten = weiterlaufen. Mit Tastatur: W A S D oder Pfeiltasten gehen, Shift schneller, 1 2 3 4 Geschoss. Bleibt in der Vision Pro möglichst an Ort und Stelle: wer sich weit vom Startpunkt wegbewegt, bekommt vom System die Umgebung ausgeblendet.<br>
   Am Rechner: Maus ziehen = umsehen, W A S D = gehen, Q/E = hoch/runter, 1 2 3 4 = Geschoss.
   <div id="status">Lade Modell …</div>
   <pre id="prev" style="font-size:12px;margin:6px 0 0"></pre>
@@ -257,8 +257,11 @@ for (let i = 0; i < 2; i++) {
 
 // ---------- desktop preview ----------
 let yaw = 0, pitch = 0; const keys = {};
+const seenKey = {};
 addEventListener('keydown', (e) => {
   keys[e.code] = true;
+  if (!seenKey[e.code]) { seenKey[e.code] = 1; log('Taste ' + e.code); }   // shows whether the headset passes keys through
+  if (renderer.xr.isPresenting && e.code.startsWith('Arrow')) e.preventDefault();
   const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
   if (n >= 0) teleport(LEVELS[n].p);
 });
@@ -302,6 +305,21 @@ renderer.setAnimationLoop((time, frame) => {
     }
   }
   if (panelIn > 0 && --panelIn === 0) placePanel();
+  if (renderer.xr.isPresenting) {
+    // keyboard in VR: W A S D or arrow keys walk, Shift is faster; 1 2 3 4 jump to the storeys
+    const fwd = ((keys.KeyW || keys.ArrowUp) ? 1 : 0) - ((keys.KeyS || keys.ArrowDown) ? 1 : 0);
+    const side = ((keys.KeyD || keys.ArrowRight) ? 1 : 0) - ((keys.KeyA || keys.ArrowLeft) ? 1 : 0);
+    if (fwd || side) {
+      const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0;
+      if (dir.lengthSq() > 1e-4) {
+        dir.normalize();
+        const right = new THREE.Vector3().crossVectors(dir, up);
+        const speed = (keys.ShiftLeft || keys.ShiftRight) ? 3.5 : WALK_SPEED;
+        const d = new THREE.Vector3().addScaledVector(dir, fwd).addScaledVector(right, side).multiplyScalar(speed * dt);
+        origin.add(d); teleport(origin, true); panel.position.add(d);
+      }
+    }
+  }
   if (!renderer.xr.isPresenting) {
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
     const v = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
