@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haus Rundgang</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #bcd3e6; font-family: system-ui, sans-serif; }
+  #info { position: fixed; left: 12px; top: 12px; right: 12px; color: #12202b; font-size: 14px;
+          line-height: 1.4; text-shadow: 0 0 6px #fff; pointer-events: none; }
+  #info b { font-size: 16px; }
+  #status { margin-top: 4px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="info">
+  <b>Haus Rundgang</b><br>
+  Vision Pro: unten auf „Enter VR“ tippen. Im Raum zeigen und tippen (Finger zusammen) teleportiert dich.
+  Tafel mit Geschossen: Keller, Erdgeschoss, Obergeschoss, Garten.<br>
+  Am Rechner: Maus ziehen = umsehen, W A S D = gehen, Q/E = hoch/runter, 1 2 3 4 = Geschoss.
+  <div id="status">Lade Modell …</div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+// Start points in model metres (Blender frame: x east, y north, z up), converted to three.js (x, z, -y).
+const B = (x, y, z) => new THREE.Vector3(x, z, -y);
+const LEVELS = [
+  { name: 'Keller',          p: B(6.35,  3.37, -2.45) },   // Flur Keller
+  { name: 'Erdgeschoss',     p: B(3.68, -0.40,  0.00) },   // Wohnen/Essen
+  { name: 'Obergeschoss',    p: B(4.71,  3.27,  2.98) },   // Flur
+  { name: 'Garten',          p: B(4.5, -9.0, -0.03) },
+];
+
+const status = document.getElementById('status');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.75;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer, { optionalFeatures: ['local-floor'] }));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xbcd3e6);
+scene.fog = new THREE.Fog(0xbcd3e6, 60, 220);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.6;
+scene.add(new THREE.HemisphereLight(0xdfeaf5, 0x7a7a6a, 0.7));
+const sun = new THREE.DirectionalLight(0xfff2dc, 1.6);
+sun.position.set(-8, 14, 6);
+scene.add(sun);
+
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 400);
+camera.position.copy(LEVELS[1].p).add(new THREE.Vector3(0, 1.65, 0));
+scene.add(camera);
+
+// ground: the model has none (only the house, its terraces and canopy)
+const ground = new THREE.Mesh(new THREE.CircleGeometry(150, 48).rotateX(-Math.PI / 2),
+  new THREE.MeshStandardMaterial({ color: 0x7c9a62, roughness: 1 }));
+ground.position.y = -0.05;
+ground.userData.floor = true;
+scene.add(ground);
+
+const walkable = [ground];
+let model = null;
+new GLTFLoader().load('haus.glb', (gltf) => {
+  model = gltf.scene;
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    o.frustumCulled = true;
+    const m = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (m && !m.transparent) walkable.push(o);     // glass is not something you can stand on
+  });
+  scene.add(model);
+  status.textContent = 'Modell geladen';
+  setTimeout(() => status.style.display = 'none', 2500);
+}, (e) => { if (e.total) status.textContent = `Lade Modell … ${Math.round(100 * e.loaded / e.total)} %`; },
+(err) => { status.textContent = 'Modell konnte nicht geladen werden: ' + err.message; });
+
+// ---------- menu panel with the storeys, follows you after each teleport ----------
+const panel = (() => {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(20,28,36,0.88)'; g.fillRect(0, 0, 1024, 256);
+  g.font = 'bold 44px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  LEVELS.forEach((l, i) => {
+    g.fillStyle = i === 1 ? '#3d7ea6' : '#2f4152';
+    g.fillRect(i * 256 + 8, 16, 240, 224);
+    g.fillStyle = '#fff';
+    const parts = l.name === 'Erdgeschoss' ? ['Erd-', 'geschoss'] : l.name === 'Obergeschoss' ? ['Ober-', 'geschoss'] : [l.name];
+    parts.forEach((t, k) => g.fillText(t, i * 256 + 128, 128 + (k - (parts.length - 1) / 2) * 54));
+  });
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.2),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, toneMapped: false }));
+  mesh.renderOrder = 999;
+  mesh.userData.panel = true;
+  scene.add(mesh);
+  return mesh;
+})();
+
+function placePanel() {
+  const head = new THREE.Vector3(); camera.getWorldPosition(head);
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  dir.y = 0; if (dir.lengthSq() < 1e-4) dir.set(0, 0, -1); dir.normalize();
+  panel.position.copy(head).addScaledVector(dir, 1.3); panel.position.y = head.y - 0.45;
+  panel.lookAt(head.x, panel.position.y, head.z);
+}
+
+// ---------- teleport ----------
+let baseSpace = null, origin = new THREE.Vector3();
+renderer.xr.addEventListener('sessionstart', () => {
+  baseSpace = renderer.xr.getReferenceSpace();
+  teleport(LEVELS[1].p);
+});
+
+function teleport(p) {
+  origin.copy(p);
+  if (renderer.xr.isPresenting && baseSpace) {
+    const t = new XRRigidTransform({ x: -p.x, y: -p.y, z: -p.z, w: 1 });
+    renderer.xr.setReferenceSpace(baseSpace.getOffsetReferenceSpace(t));
+  } else {
+    camera.position.copy(p).add(new THREE.Vector3(0, 1.65, 0));
+  }
+  setTimeout(placePanel, 60);
+}
+
+const ray = new THREE.Raycaster();
+const up = new THREE.Vector3(0, 1, 0);
+function pick(origin3, dir3) {
+  ray.set(origin3, dir3); ray.far = 60;
+  const hitPanel = ray.intersectObject(panel)[0];
+  const hits = ray.intersectObjects(walkable, false);
+  const first = hits[0];
+  if (hitPanel && (!first || hitPanel.distance < first.distance)) {
+    const i = Math.min(LEVELS.length - 1, Math.floor(hitPanel.uv.x * LEVELS.length));
+    teleport(LEVELS[i].p); return;
+  }
+  if (!first) return;
+  const n = first.face.normal.clone().transformDirection(first.object.matrixWorld);
+  if (n.dot(up) > 0.6) teleport(first.point);
+}
+
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  c.addEventListener('selectstart', () => {
+    const o = new THREE.Vector3().setFromMatrixPosition(c.matrixWorld);
+    const d = new THREE.Vector3(0, 0, -1).transformDirection(c.matrixWorld);
+    pick(o, d);
+  });
+  scene.add(c);
+}
+
+// ---------- desktop preview ----------
+let yaw = 0, pitch = 0; const keys = {};
+addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
+  if (n >= 0) teleport(LEVELS[n].p);
+});
+addEventListener('keyup', (e) => { keys[e.code] = false; });
+let drag = false;
+renderer.domElement.addEventListener('pointerdown', () => { drag = true; });
+addEventListener('pointerup', () => { drag = false; });
+addEventListener('pointermove', (e) => {
+  if (!drag || renderer.xr.isPresenting) return;
+  yaw -= e.movementX * 0.004; pitch = Math.max(-1.4, Math.min(1.4, pitch - e.movementY * 0.004));
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (!renderer.xr.isPresenting) {
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    const v = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+    const f = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), r = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    camera.position.addScaledVector(f, v * 2.5 * dt).addScaledVector(r, s * 2.5 * dt);
+    camera.position.y += ((keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0)) * 2 * dt;
+  }
+  renderer.render(scene, camera);
+});
+
+// for automated checks
+window.__haus = { teleport, LEVELS, scene, camera, renderer, get model() { return model; } };
+</script>
+</body>
+</html>
