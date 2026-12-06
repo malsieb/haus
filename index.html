@@ -25,6 +25,8 @@
   Tafel mit Geschossen: Keller, Erdgeschoss, Obergeschoss, Garten.<br>
   Am Rechner: Maus ziehen = umsehen, W A S D = gehen, Q/E = hoch/runter, 1 2 3 4 = Geschoss.
   <div id="status">Lade Modell …</div>
+  <pre id="prev" style="font-size:12px;margin:6px 0 0"></pre>
+  <pre id="log" style="font-size:12px;margin:6px 0 0"></pre>
 </div>
 <script type="module">
 import * as THREE from 'three';
@@ -41,8 +43,27 @@ const LEVELS = [
   { name: 'Garten',          p: B(4.5, -9.0, -0.03) },
 ];
 
+const Q = new URLSearchParams(location.search);
+const OPT = { aa: Q.get('aa') === '1', scale: parseFloat(Q.get('scale') || '0.7'),
+              tex: parseInt(Q.get('tex') || '512'), normals: Q.get('normals') === '1' };
+
+// breadcrumbs in localStorage: after a crash the reloaded page shows how far the last run got
+const LOGKEY = 'hauslog';
+const prev = (() => { try { return JSON.parse(localStorage.getItem(LOGKEY) || '[]'); } catch (e) { return []; } })();
+try { localStorage.setItem(LOGKEY, '[]'); } catch (e) {}
+const trail = [];
+function log(msg) {
+  trail.push(new Date().toISOString().slice(11, 19) + ' ' + msg);
+  try { localStorage.setItem(LOGKEY, JSON.stringify(trail.slice(-40))); } catch (e) {}
+  const el = document.getElementById('log'); if (el) el.textContent = trail.slice(-8).join('\n');
+}
+addEventListener('error', (e) => log('FEHLER ' + e.message));
+addEventListener('unhandledrejection', (e) => log('FEHLER ' + (e.reason && e.reason.message || e.reason)));
+if (prev.length) document.getElementById('prev').textContent = 'Letzter Lauf endete mit:\n' + prev.slice(-8).join('\n');
+log('Seite geladen ' + JSON.stringify(OPT));
+
 const status = document.getElementById('status');
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: OPT.aa, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -50,6 +71,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.75;
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setFramebufferScaleFactor(OPT.scale);
 document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer, { optionalFeatures: ['local-floor'] }));
 
@@ -77,8 +99,47 @@ scene.add(ground);
 
 const walkable = [ground];
 let model = null;
+// A headset has little memory and no room for physical materials: Transmission needs an extra
+// render pass, Clearcoat/Sheen/Anisotropy bloat the shaders. Everything becomes MeshStandardMaterial,
+// glass becomes plain transparency, textures are capped and normal maps dropped.
+function shrink(tex, max) {
+  const im = tex && tex.image; if (!im || !im.width || im.width <= max && im.height <= max) return;
+  const k = max / Math.max(im.width, im.height);
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  tex.image = c; tex.needsUpdate = true;
+}
+function lighten(root) {
+  const cache = new Map(), shrunk = new Set(); let glass = 0;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const list = Array.isArray(o.material) ? o.material : [o.material];
+    const out = list.map((m) => {
+      if (!cache.has(m)) {
+        const glassy = (m.transmission || 0) > 0 || (m.transparent && m.opacity < 0.6);
+        const s = new THREE.MeshStandardMaterial({
+          name: m.name, color: m.color, map: m.map, roughness: m.roughness, metalness: m.metalness,
+          roughnessMap: m.roughnessMap, metalnessMap: m.metalnessMap,
+          normalMap: OPT.normals ? m.normalMap : null, emissive: m.emissive, emissiveMap: m.emissiveMap,
+          emissiveIntensity: m.emissiveIntensity, transparent: m.transparent, opacity: m.opacity,
+          alphaTest: m.alphaTest, side: m.side });
+        if (glassy) { s.transparent = true; s.opacity = Math.min(s.opacity, 0.2); s.depthWrite = false; s.roughness = 0.1; glass++; }
+        for (const t of [s.map, s.roughnessMap, s.metalnessMap, s.emissiveMap, s.normalMap]) {
+          if (t && !shrunk.has(t)) { shrink(t, OPT.tex); t.anisotropy = 1; shrunk.add(t); }
+        }
+        cache.set(m, s); m.dispose();
+      }
+      return cache.get(m);
+    });
+    o.material = Array.isArray(o.material) ? out : out[0];
+  });
+  log(`Materialien vereinfacht: ${cache.size}, Glas ${glass}, Texturen ${shrunk.size}`);
+}
+
 new GLTFLoader().load('haus.glb', (gltf) => {
   model = gltf.scene;
+  log('Modell geladen');
+  lighten(model);
   model.traverse((o) => {
     if (!o.isMesh) return;
     o.frustumCulled = true;
@@ -124,9 +185,13 @@ function placePanel() {
 // ---------- teleport ----------
 let baseSpace = null, origin = new THREE.Vector3();
 renderer.xr.addEventListener('sessionstart', () => {
+  log('VR gestartet');
   baseSpace = renderer.xr.getReferenceSpace();
   teleport(LEVELS[1].p);
+  log('Teleport zum Start ok');
 });
+renderer.xr.addEventListener('sessionend', () => log('VR beendet'));
+let xrFrames = 0;
 
 function teleport(p) {
   origin.copy(p);
@@ -196,6 +261,7 @@ renderer.setAnimationLoop(() => {
     camera.position.y += ((keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0)) * 2 * dt;
   }
   renderer.render(scene, camera);
+  if (renderer.xr.isPresenting) { xrFrames++; if (xrFrames === 1 || xrFrames === 30 || xrFrames === 300) log('VR-Bild ' + xrFrames); }
 });
 
 // for automated checks
