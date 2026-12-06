@@ -22,7 +22,7 @@
 <div id="info">
   <b>Haus Rundgang</b><br>
   Vision Pro: unten auf „Enter VR“ tippen. Im Raum zeigen und tippen (Finger zusammen) teleportiert dich.
-  Tafel mit Geschossen: Keller, Erdgeschoss, Obergeschoss, Garten.<br>
+  Tafel: oben Geschoss wählen, unten ← ↑ ↓ → = 1 m Schritt in Blickrichtung. Im Zimmer könnt ihr auch einfach selbst gehen.<br>
   Am Rechner: Maus ziehen = umsehen, W A S D = gehen, Q/E = hoch/runter, 1 2 3 4 = Geschoss.
   <div id="status">Lade Modell …</div>
   <pre id="prev" style="font-size:12px;margin:6px 0 0"></pre>
@@ -45,7 +45,8 @@ const LEVELS = [
 
 const Q = new URLSearchParams(location.search);
 const OPT = { aa: Q.get('aa') === '1', scale: parseFloat(Q.get('scale') || '0.7'),
-              tex: parseInt(Q.get('tex') || '512'), normals: Q.get('normals') === '1' };
+              tex: parseInt(Q.get('tex') || '512'), normals: Q.get('normals') === '1',
+              glass: Q.get('glass') !== '0' };   // ?glass=0: windows opaque, no see-through
 
 // breadcrumbs in localStorage: after a crash the reloaded page shows how far the last run got
 const LOGKEY = 'hauslog';
@@ -123,7 +124,8 @@ function lighten(root) {
           normalMap: OPT.normals ? m.normalMap : null, emissive: m.emissive, emissiveMap: m.emissiveMap,
           emissiveIntensity: m.emissiveIntensity, transparent: m.transparent, opacity: m.opacity,
           alphaTest: m.alphaTest, side: m.side });
-        if (glassy) { s.transparent = true; s.opacity = Math.min(s.opacity, 0.2); s.depthWrite = false; s.roughness = 0.1; glass++; }
+        if (glassy && OPT.glass) { s.transparent = true; s.opacity = Math.min(s.opacity, 0.2); s.depthWrite = false; s.roughness = 0.1; glass++; }
+        else if (glassy) { s.transparent = false; s.opacity = 1; s.color.set(0xa9c4da); s.emissive.set(0x6f90ad); s.roughness = 0.2; glass++; }
         for (const t of [s.map, s.roughnessMap, s.metalnessMap, s.emissiveMap, s.normalMap]) {
           if (t && !shrunk.has(t)) { shrink(t, OPT.tex); t.anisotropy = 1; shrunk.add(t); }
         }
@@ -136,7 +138,7 @@ function lighten(root) {
   log(`Materialien vereinfacht: ${cache.size}, Glas ${glass}, Texturen ${shrunk.size}`);
 }
 
-new GLTFLoader().load('haus.glb', (gltf) => {
+new GLTFLoader().load('haus.glb?v=3', (gltf) => {
   model = gltf.scene;
   log('Modell geladen');
   lighten(model);
@@ -152,24 +154,30 @@ new GLTFLoader().load('haus.glb', (gltf) => {
 }, (e) => { if (e.total) status.textContent = `Lade Modell … ${Math.round(100 * e.loaded / e.total)} %`; },
 (err) => { status.textContent = 'Modell konnte nicht geladen werden: ' + err.message; });
 
-// ---------- menu panel with the storeys, follows you after each teleport ----------
+// ---------- menu panel: storeys on top, one-metre steps below; follows you after each teleport ----------
+const STEPS = [['←', -1, 0], ['↑', 0, 1], ['↓', 0, -1], ['→', 1, 0]];   // label, sideways, ahead
 const panel = (() => {
-  const c = document.createElement('canvas'); c.width = 1024; c.height = 256;
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 512;
   const g = c.getContext('2d');
-  g.fillStyle = 'rgba(20,28,36,0.88)'; g.fillRect(0, 0, 1024, 256);
-  g.font = 'bold 44px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(20,28,36,0.88)'; g.fillRect(0, 0, 1024, 512);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
   LEVELS.forEach((l, i) => {
     g.fillStyle = i === 1 ? '#3d7ea6' : '#2f4152';
     g.fillRect(i * 256 + 8, 16, 240, 224);
-    g.fillStyle = '#fff';
+    g.fillStyle = '#fff'; g.font = 'bold 44px system-ui';
     const parts = l.name === 'Erdgeschoss' ? ['Erd-', 'geschoss'] : l.name === 'Obergeschoss' ? ['Ober-', 'geschoss'] : [l.name];
     parts.forEach((t, k) => g.fillText(t, i * 256 + 128, 128 + (k - (parts.length - 1) / 2) * 54));
   });
+  STEPS.forEach((st, i) => {
+    g.fillStyle = '#35566e';
+    g.fillRect(i * 256 + 8, 272, 240, 224);
+    g.fillStyle = '#fff'; g.font = 'bold 110px system-ui'; g.fillText(st[0], i * 256 + 128, 360);
+    g.font = 'bold 36px system-ui'; g.fillText('1 m', i * 256 + 128, 450);
+  });
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.2),
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.4),
     new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, toneMapped: false }));
   mesh.renderOrder = 999;
-  mesh.userData.panel = true;
   scene.add(mesh);
   return mesh;
 })();
@@ -178,55 +186,69 @@ function placePanel() {
   const head = new THREE.Vector3(); camera.getWorldPosition(head);
   const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
   dir.y = 0; if (dir.lengthSq() < 1e-4) dir.set(0, 0, -1); dir.normalize();
-  panel.position.copy(head).addScaledVector(dir, 1.3); panel.position.y = head.y - 0.45;
+  panel.position.copy(head).addScaledVector(dir, 1.2); panel.position.y = head.y - 0.55;
   panel.lookAt(head.x, panel.position.y, head.z);
 }
 
 // ---------- teleport ----------
-let baseSpace = null, origin = new THREE.Vector3();
+let baseSpace = null, panelIn = 0, xrFrames = 0;
+const origin = new THREE.Vector3();          // floor point of the last teleport
+const headBase = new THREE.Vector3();        // where your head is in the untouched tracking space
 renderer.xr.addEventListener('sessionstart', () => {
   log('VR gestartet');
   baseSpace = renderer.xr.getReferenceSpace();
   teleport(LEVELS[1].p);
-  log('Teleport zum Start ok');
+  log('Start gesetzt');
 });
 renderer.xr.addEventListener('sessionend', () => log('VR beendet'));
-let xrFrames = 0;
 
+// p is the floor point you want to stand on; your head ends up above it, wherever you walked in the room
 function teleport(p) {
   origin.copy(p);
   if (renderer.xr.isPresenting && baseSpace) {
-    const t = new XRRigidTransform({ x: -p.x, y: -p.y, z: -p.z, w: 1 });
+    const t = new XRRigidTransform({ x: headBase.x - p.x, y: -p.y, z: headBase.z - p.z, w: 1 });
     renderer.xr.setReferenceSpace(baseSpace.getOffsetReferenceSpace(t));
   } else {
     camera.position.copy(p).add(new THREE.Vector3(0, 1.65, 0));
   }
-  setTimeout(placePanel, 60);
+  panelIn = 3;                               // place the panel once the new space is in effect
+}
+
+function step(side, ahead) {
+  const head = new THREE.Vector3(); camera.getWorldPosition(head);
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  dir.y = 0; if (dir.lengthSq() < 1e-4) return; dir.normalize();
+  const right = new THREE.Vector3().crossVectors(dir, up);
+  const to = new THREE.Vector3(head.x, origin.y, head.z).addScaledVector(dir, ahead).addScaledVector(right, side);
+  teleport(to);
 }
 
 const ray = new THREE.Raycaster();
 const up = new THREE.Vector3(0, 1, 0);
-function pick(origin3, dir3) {
-  ray.set(origin3, dir3); ray.far = 60;
+const isFloor = (h) => h.face && h.face.normal.clone().transformDirection(h.object.matrixWorld).dot(up) > 0.6;
+function pick(o3, d3) {
+  ray.set(o3, d3); ray.far = 60;
   const hitPanel = ray.intersectObject(panel)[0];
   const hits = ray.intersectObjects(walkable, false);
   const first = hits[0];
   if (hitPanel && (!first || hitPanel.distance < first.distance)) {
-    const i = Math.min(LEVELS.length - 1, Math.floor(hitPanel.uv.x * LEVELS.length));
-    teleport(LEVELS[i].p); return;
+    const col = Math.min(3, Math.floor(hitPanel.uv.x * 4));
+    if (hitPanel.uv.y > 0.5) { teleport(LEVELS[col].p); log('Tafel: ' + LEVELS[col].name); }
+    else { step(STEPS[col][1], STEPS[col][2]); log('Tafel: Schritt ' + STEPS[col][0]); }
+    return;
   }
-  if (!first) return;
-  const n = first.face.normal.clone().transformDirection(first.object.matrixWorld);
-  if (n.dot(up) > 0.6) teleport(first.point);
+  if (!first) { log('Pinch: nichts getroffen'); return; }
+  // the surface you look at, or a floor just behind it (table edge, chair, skirting)
+  const floor = isFloor(first) ? first : hits.find((h) => h.distance < first.distance + 0.8 && isFloor(h));
+  if (floor) { teleport(floor.point); log(`Teleport ${floor.point.x.toFixed(1)} ${floor.point.y.toFixed(1)} ${floor.point.z.toFixed(1)}`); }
+  else log('Pinch: keine Bodenfläche');
 }
 
+// The pinch ray is not valid when the event fires; read it from the XR frame that follows.
+let pending = null;
 for (let i = 0; i < 2; i++) {
   const c = renderer.xr.getController(i);
-  c.addEventListener('selectstart', () => {
-    const o = new THREE.Vector3().setFromMatrixPosition(c.matrixWorld);
-    const d = new THREE.Vector3(0, 0, -1).transformDirection(c.matrixWorld);
-    pick(o, d);
-  });
+  c.addEventListener('selectstart', (e) => { pending = e.data || null; log('Pinch erkannt'); });
   scene.add(c);
 }
 
@@ -251,8 +273,22 @@ addEventListener('resize', () => {
 });
 
 const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => {
+renderer.setAnimationLoop((time, frame) => {
   const dt = Math.min(clock.getDelta(), 0.1);
+  if (frame && baseSpace) {
+    const vp = frame.getViewerPose(baseSpace);
+    if (vp) headBase.set(vp.transform.position.x, vp.transform.position.y, vp.transform.position.z);
+    if (pending) {
+      const src = pending; pending = null;
+      const pose = src.targetRaySpace && frame.getPose(src.targetRaySpace, renderer.xr.getReferenceSpace());
+      if (pose) {
+        const q = pose.transform.orientation, p = pose.transform.position;
+        pick(new THREE.Vector3(p.x, p.y, p.z),
+             new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)));
+      } else log('Pinch ohne Zeigerposition');
+    }
+  }
+  if (panelIn > 0 && --panelIn === 0) placePanel();
   if (!renderer.xr.isPresenting) {
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
     const v = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
@@ -265,7 +301,7 @@ renderer.setAnimationLoop(() => {
 });
 
 // for automated checks
-window.__haus = { teleport, LEVELS, scene, camera, renderer, get model() { return model; } };
+window.__haus = { look(y, p) { yaw = y; pitch = p; }, pick, step, teleport, LEVELS, scene, camera, renderer, get model() { return model; } };
 </script>
 </body>
 </html>
