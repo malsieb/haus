@@ -22,7 +22,7 @@
 <div id="info">
   <b>Haus Rundgang</b><br>
   Vision Pro: unten auf „Enter VR“ tippen. Im Raum zeigen und tippen (Finger zusammen) teleportiert dich.
-  Tafel: oben Geschoss wählen, unten ← ↑ ↓ → = 1 m Schritt in Blickrichtung. Im Zimmer könnt ihr auch einfach selbst gehen.<br>
+  Tafel: oben Geschoss wählen, unten ← ↑ ↓ → = 1 m Schritt in Blickrichtung. Pfeil halten = weiterlaufen. Bleibt in der Vision Pro möglichst an Ort und Stelle: wer sich weit vom Startpunkt wegbewegt, bekommt vom System die Umgebung ausgeblendet.<br>
   Am Rechner: Maus ziehen = umsehen, W A S D = gehen, Q/E = hoch/runter, 1 2 3 4 = Geschoss.
   <div id="status">Lade Modell …</div>
   <pre id="prev" style="font-size:12px;margin:6px 0 0"></pre>
@@ -203,7 +203,7 @@ renderer.xr.addEventListener('sessionstart', () => {
 renderer.xr.addEventListener('sessionend', () => log('VR beendet'));
 
 // p is the floor point you want to stand on; your head ends up above it, wherever you walked in the room
-function teleport(p) {
+function teleport(p, keepPanel) {
   origin.copy(p);
   if (renderer.xr.isPresenting && baseSpace) {
     const t = new XRRigidTransform({ x: headBase.x - p.x, y: -p.y, z: headBase.z - p.z, w: 1 });
@@ -211,7 +211,7 @@ function teleport(p) {
   } else {
     camera.position.copy(p).add(new THREE.Vector3(0, 1.65, 0));
   }
-  panelIn = 3;                               // place the panel once the new space is in effect
+  if (!keepPanel) panelIn = 3;               // place the panel once the new space is in effect
 }
 
 function step(side, ahead) {
@@ -231,10 +231,10 @@ function pick(o3, d3) {
   const hitPanel = ray.intersectObject(panel)[0];
   const hits = ray.intersectObjects(walkable, false);
   const first = hits[0];
-  if (hitPanel && (!first || hitPanel.distance < first.distance)) {
+  if (hitPanel) {                           // the panel is drawn on top of everything, so it wins
     const col = Math.min(3, Math.floor(hitPanel.uv.x * 4));
     if (hitPanel.uv.y > 0.5) { teleport(LEVELS[col].p); log('Tafel: ' + LEVELS[col].name); }
-    else { step(STEPS[col][1], STEPS[col][2]); log('Tafel: Schritt ' + STEPS[col][0]); }
+    else { step(STEPS[col][1], STEPS[col][2]); walk = { side: STEPS[col][1], ahead: STEPS[col][2], t: performance.now() }; log('Tafel: Schritt ' + STEPS[col][0]); }
     return;
   }
   if (!first) { log('Pinch: nichts getroffen'); return; }
@@ -245,10 +245,13 @@ function pick(o3, d3) {
 }
 
 // The pinch ray is not valid when the event fires; read it from the XR frame that follows.
-let pending = null;
+// Pinch on an arrow and hold: after 0.35 s you keep walking that way, steered by where you look.
+let pending = null, walk = null, ended = false;
+const WALK_SPEED = 1.4;                     // m/s
 for (let i = 0; i < 2; i++) {
   const c = renderer.xr.getController(i);
-  c.addEventListener('selectstart', (e) => { pending = e.data || null; log('Pinch erkannt'); });
+  c.addEventListener('selectstart', (e) => { pending = e.data || null; ended = false; log('Pinch erkannt'); });
+  c.addEventListener('selectend', () => { ended = true; walk = null; });
   scene.add(c);
 }
 
@@ -286,6 +289,16 @@ renderer.setAnimationLoop((time, frame) => {
         pick(new THREE.Vector3(p.x, p.y, p.z),
              new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)));
       } else log('Pinch ohne Zeigerposition');
+      if (ended) walk = null;               // the pinch was already over: a single step, no walking
+    }
+  }
+  if (walk && performance.now() - walk.t > 350) {
+    const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0;
+    if (dir.lengthSq() > 1e-4) {
+      dir.normalize();
+      const right = new THREE.Vector3().crossVectors(dir, up);
+      const d = new THREE.Vector3().addScaledVector(dir, walk.ahead).addScaledVector(right, walk.side).multiplyScalar(WALK_SPEED * dt);
+      origin.add(d); teleport(origin, true); panel.position.add(d);   // the panel walks with you
     }
   }
   if (panelIn > 0 && --panelIn === 0) placePanel();
