@@ -138,21 +138,41 @@ function lighten(root) {
   log(`Materialien vereinfacht: ${cache.size}, Glas ${glass}, Texturen ${shrunk.size}`);
 }
 
-new GLTFLoader().load('haus.glb?v=3', (gltf) => {
-  model = gltf.scene;
-  log('Modell geladen');
-  lighten(model);
-  model.traverse((o) => {
-    if (!o.isMesh) return;
-    o.frustumCulled = true;
-    const m = Array.isArray(o.material) ? o.material[0] : o.material;
-    if (m && !m.transparent) walkable.push(o);     // glass is not something you can stand on
+const FLOOR_MATERIALS = /^(ground|paving|asphalt)$/;   // in the surroundings only these can be stood on, not roofs or tree crowns
+const noEnv = Q.get('env') === '0';
+
+function loadModel(url, env) {
+  return new Promise((resolve) => new GLTFLoader().load(url, (gltf) => {
+    const root = gltf.scene;
+    log((env ? 'Umgebung' : 'Haus') + ' geladen');
+    lighten(root);
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const m = Array.isArray(o.material) ? o.material[0] : o.material;
+      if (m && !m.transparent && (!env || FLOOR_MATERIALS.test(m.name))) walkable.push(o);   // glass is not something you can stand on
+    });
+    scene.add(root);
+    resolve(root);
+  }, (e) => { if (e.total) status.textContent = `Lade ${env ? 'Umgebung' : 'Haus'} … ${Math.round(100 * e.loaded / e.total)} %`; },
+  (err) => { status.textContent = 'Konnte nicht geladen werden: ' + err.message; log('FEHLER ' + url); resolve(null); }));
+}
+
+// the house first, so the walkthrough starts at once; the surroundings follow
+loadModel('haus.glb?v=4', false).then((root) => {
+  model = root;
+  status.textContent = noEnv ? 'Modell geladen' : 'Haus geladen, lade Umgebung …';
+  if (noEnv) { setTimeout(() => status.style.display = 'none', 2500); return; }
+  return loadModel('umgebung.glb?v=4', true).then((env) => {
+    if (env) {
+      env.userData.env = true;
+      window.__haus && (window.__haus.env = env);
+      ground.visible = false;                        // the terrain replaces the flat disc
+      walkable.splice(walkable.indexOf(ground), 1);
+    }
+    status.textContent = 'Modell geladen';
+    setTimeout(() => status.style.display = 'none', 2500);
   });
-  scene.add(model);
-  status.textContent = 'Modell geladen';
-  setTimeout(() => status.style.display = 'none', 2500);
-}, (e) => { if (e.total) status.textContent = `Lade Modell … ${Math.round(100 * e.loaded / e.total)} %`; },
-(err) => { status.textContent = 'Modell konnte nicht geladen werden: ' + err.message; });
+});
 
 // ---------- menu panel: storeys on top, one-metre steps below; follows you after each teleport ----------
 const STEPS = [['←', -1, 0], ['↑', 0, 1], ['↓', 0, -1], ['→', 1, 0]];   // label, sideways, ahead
