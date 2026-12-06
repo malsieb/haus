@@ -162,7 +162,7 @@ loadModel('haus.glb?v=4', false).then((root) => {
   model = root;
   status.textContent = noEnv ? 'Modell geladen' : 'Haus geladen, lade Umgebung …';
   if (noEnv) { setTimeout(() => status.style.display = 'none', 2500); return; }
-  return loadModel('umgebung.glb?v=4', true).then((env) => {
+  return loadModel('umgebung.glb?v=5', true).then((env) => {
     if (env) {
       env.userData.env = true;
       window.__haus && (window.__haus.env = env);
