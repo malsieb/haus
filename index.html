@@ -2,14 +2,42 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Haus Rundgang</title>
 <style>
   html, body { margin: 0; height: 100%; background: #bcd3e6; font-family: system-ui, sans-serif; }
+  canvas { display: block; touch-action: none; }
   #info { position: fixed; left: 12px; top: 12px; right: 12px; color: #12202b; font-size: 14px;
           line-height: 1.4; text-shadow: 0 0 6px #fff; pointer-events: none; }
   #info b { font-size: 16px; }
+  #info pre { font-size: 12px; margin: 6px 0 0; white-space: pre-wrap; }
   #status { margin-top: 4px; }
+  #infoBtn, #stick { display: none; }
+
+  /* storey buttons: everywhere. Collapsible help and stick: touch devices only */
+  body.touch { overflow: hidden; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  body.touch #infoBtn { display: block; position: fixed; left: max(12px, env(safe-area-inset-left)); top: max(12px, env(safe-area-inset-top));
+                        width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(20,28,36,.6); color: #fff;
+                        font: 700 20px system-ui; z-index: 5; }
+  body.touch #info { display: none; left: max(12px, env(safe-area-inset-left)); top: calc(max(12px, env(safe-area-inset-top)) + 48px);
+                     right: 12px; max-width: 560px; max-height: 60vh; overflow: auto; background: rgba(255,255,255,.9);
+                     padding: 10px 12px; border-radius: 10px; text-shadow: none; pointer-events: auto; z-index: 4;
+                     -webkit-user-select: text; user-select: text; }
+  body.touch #info.open { display: block; }
+  body.touch #info b { font-size: 15px; }
+  body.touch #status { position: fixed; left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); margin: 0;
+                       background: rgba(20,28,36,.7); color: #fff; padding: 6px 12px; border-radius: 16px; font-size: 13px;
+                       z-index: 3; pointer-events: none; white-space: nowrap; text-shadow: none; }
+  #levels { display: flex; flex-direction: column; gap: 8px; position: fixed; z-index: 3;
+                       right: max(12px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); }
+  #levels button { min-width: 96px; padding: 10px 12px; border: 0; border-radius: 10px; background: rgba(20,28,36,.65);
+                              color: #fff; font: 600 14px system-ui; }
+  #levels button:active { background: rgba(61,126,166,.9); }
+  body.touch #stick { display: block; position: fixed; left: max(18px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom));
+                      width: 132px; height: 132px; border-radius: 50%; background: rgba(20,28,36,.3);
+                      border: 2px solid rgba(255,255,255,.6); touch-action: none; z-index: 3; }
+  #knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
+          background: rgba(255,255,255,.85); pointer-events: none; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -19,15 +47,22 @@
 </script>
 </head>
 <body>
+<button id="infoBtn" aria-label="Hilfe und Protokoll">i</button>
 <div id="info">
   <b>Haus Rundgang</b><br>
-  Vision Pro: unten auf „Enter VR“ tippen. Im Raum zeigen und tippen (Finger zusammen) teleportiert dich.
-  Tafel: oben Geschoss wählen, unten ← ↑ ↓ → = 1 m Schritt in Blickrichtung. Pfeil halten = weiterlaufen. Mit Tastatur: W A S D oder Pfeiltasten gehen, Shift schneller, 1 2 3 4 Geschoss. Bleibt in der Vision Pro möglichst an Ort und Stelle: wer sich weit vom Startpunkt wegbewegt, bekommt vom System die Umgebung ausgeblendet.<br>
-  Am Rechner: Maus ziehen = umsehen, W A S D = gehen, Q/E = hoch/runter, 1 2 3 4 = Geschoss.
+  <b>Handy / Tablet:</b> wischen = umsehen (die Welt folgt dem Finger), auf den Boden tippen = hinlaufen,
+  Stick unten links = gehen, Knöpfe rechts unten = Geschoss.<br>
+  <b>Rechner:</b> Knöpfe rechts unten oder Maus ziehen = umsehen, W A S D gehen, Q/E hoch/runter, 1 2 3 4 Geschoss.<br>
+  <b>Vision Pro:</b> unten „Enter VR“. Zeigen und Finger zusammen = teleportieren. Tafel: oben Geschoss, unten
+  ← ↑ ↓ → = 1 m, Pfeil halten = weiterlaufen. Tastatur: W A S D / Pfeile, Shift schneller. Bleibt möglichst an Ort und
+  Stelle: wer sich weit vom Startpunkt wegbewegt, bekommt vom System die Umgebung ausgeblendet.<br>
+  Adress-Optionen: <code>?env=0</code> ohne Umgebung, <code>?glass=0</code> Glas undurchsichtig, <code>?invert=1</code> Wischrichtung umkehren.
   <div id="status">Lade Modell …</div>
-  <pre id="prev" style="font-size:12px;margin:6px 0 0"></pre>
-  <pre id="log" style="font-size:12px;margin:6px 0 0"></pre>
+  <pre id="prev"></pre>
+  <pre id="log"></pre>
 </div>
+<div id="levels"></div>
+<div id="stick"><div id="knob"></div></div>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -46,7 +81,7 @@ const LEVELS = [
 const Q = new URLSearchParams(location.search);
 const OPT = { aa: Q.get('aa') === '1', scale: parseFloat(Q.get('scale') || '0.7'),
               tex: parseInt(Q.get('tex') || '512'), normals: Q.get('normals') === '1',
-              glass: Q.get('glass') !== '0' };   // ?glass=0: windows opaque, no see-through
+              glass: Q.get('glass') !== '0', invert: Q.get('invert') === '1' };   // ?glass=0: windows opaque, no see-through
 
 // breadcrumbs in localStorage: after a crash the reloaded page shows how far the last run got
 const LOGKEY = 'hauslog';
@@ -62,10 +97,15 @@ addEventListener('error', (e) => log('FEHLER ' + e.message));
 addEventListener('unhandledrejection', (e) => log('FEHLER ' + (e.reason && e.reason.message || e.reason)));
 if (prev.length) document.getElementById('prev').textContent = 'Letzter Lauf endete mit:\n' + prev.slice(-8).join('\n');
 log('Seite geladen ' + JSON.stringify(OPT));
+const isTouch = matchMedia('(pointer: coarse)').matches;
+document.body.classList.toggle('touch', isTouch);
+const infoEl = document.getElementById('info');
+document.getElementById('infoBtn').addEventListener('click', () => infoEl.classList.toggle('open'));
 
 const status = document.getElementById('status');
+if (isTouch) document.body.appendChild(status);   // a pill that stays visible while the help is folded
 const renderer = new THREE.WebGLRenderer({ antialias: OPT.aa, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -74,7 +114,11 @@ renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
 renderer.xr.setFramebufferScaleFactor(OPT.scale);
 document.body.appendChild(renderer.domElement);
-document.body.appendChild(VRButton.createButton(renderer, { optionalFeatures: ['local-floor'] }));
+const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['local-floor'] });
+document.body.appendChild(vrButton);
+// a phone cannot enter VR: do not show a dead button there (desktop keeps the button as before)
+(navigator.xr ? navigator.xr.isSessionSupported('immersive-vr') : Promise.resolve(false))
+  .then((ok) => { if (!ok && isTouch) vrButton.style.display = 'none'; }).catch(() => { if (isTouch) vrButton.style.display = 'none'; });
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xbcd3e6);
@@ -275,9 +319,9 @@ for (let i = 0; i < 2; i++) {
   scene.add(c);
 }
 
-// ---------- desktop preview ----------
-let yaw = 0, pitch = 0; const keys = {};
-const seenKey = {};
+// ---------- screen controls: mouse, touch, keyboard ----------
+let yaw = 0, pitch = 0, glide = null; const keys = {};
+const EYE = 1.65, seenKey = {};
 addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (!seenKey[e.code]) { seenKey[e.code] = 1; log('Taste ' + e.code); }   // shows whether the headset passes keys through
@@ -286,13 +330,71 @@ addEventListener('keydown', (e) => {
   if (n >= 0) teleport(LEVELS[n].p);
 });
 addEventListener('keyup', (e) => { keys[e.code] = false; });
-let drag = false;
-renderer.domElement.addEventListener('pointerdown', () => { drag = true; });
-addEventListener('pointerup', () => { drag = false; });
-addEventListener('pointermove', (e) => {
-  if (!drag || renderer.xr.isPresenting) return;
-  yaw -= e.movementX * 0.004; pitch = Math.max(-1.4, Math.min(1.4, pitch - e.movementY * 0.004));
+
+// look around: mouse as before; touch: the world follows the finger (drag right = the view turns left). ?invert=1 flips touch.
+const canvas = renderer.domElement, SGN = OPT.invert ? -1 : 1;
+let lookId = null, lx = 0, ly = 0, downT = 0, moved = 0;
+canvas.addEventListener('pointerdown', (e) => {
+  if (renderer.xr.isPresenting || lookId !== null) return;
+  lookId = e.pointerId; lx = e.clientX; ly = e.clientY; downT = e.timeStamp; moved = 0;   // the event's own time, not when we get to handle it
+  canvas.setPointerCapture(e.pointerId);
 });
+canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== lookId) return;
+  const dx = e.clientX - lx, dy = e.clientY - ly; lx = e.clientX; ly = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+  if (e.pointerType === 'mouse') {           // as before
+    yaw -= dx * 0.004; pitch = Math.max(-1.4, Math.min(1.4, pitch - dy * 0.004));
+  } else {                                    // touch / pen: the world follows the finger
+    yaw += dx * 0.005 * SGN; pitch = Math.max(-1.4, Math.min(1.4, pitch + dy * 0.005 * SGN));
+  }
+});
+const endLook = (e) => {
+  if (e.pointerId !== lookId) return;
+  lookId = null;
+  if (e.type === 'pointerup' && e.pointerType !== 'mouse' && moved < 10 && e.timeStamp - downT < 400) tapAt(e.clientX, e.clientY);
+};
+canvas.addEventListener('pointerup', endLook);
+canvas.addEventListener('pointercancel', endLook);
+
+// tap or click on the floor: walk there (stairs and terraces work too, they are floor)
+function tapAt(x, y) {
+  const r = canvas.getBoundingClientRect();
+  camera.updateMatrixWorld(true);
+  ray.setFromCamera(new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1), camera);
+  ray.far = 60;
+  const hits = ray.intersectObjects(walkable, false), first = hits[0];
+  if (!first) { log('Tippen: nichts getroffen'); return; }
+  const floor = isFloor(first) ? first : hits.find((h) => h.distance < first.distance + 0.8 && isFloor(h));
+  if (!floor) { log('Tippen: keine Bodenfläche'); return; }
+  log(`Tippen: Boden ${floor.point.x.toFixed(1)} ${floor.point.y.toFixed(1)} ${floor.point.z.toFixed(1)}`);
+  origin.copy(floor.point);
+  glide = { a: camera.position.clone(), b: floor.point.clone().add(new THREE.Vector3(0, EYE, 0)), t: 0 };
+}
+
+// small stick: up = forward, sideways = strafe, strength = speed
+const stick = document.getElementById('stick'), knob = document.getElementById('knob');
+let stickId = null, sx = 0, sy = 0;
+function stickMove(e) {
+  const r = stick.getBoundingClientRect();
+  let dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2), dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+  const m = Math.hypot(dx, dy); if (m > 1) { dx /= m; dy /= m; }
+  sx = dx; sy = dy;
+  knob.style.transform = `translate(${dx * r.width * 0.3}px, ${dy * r.height * 0.3}px)`;
+}
+stick.addEventListener('pointerdown', (e) => { stickId = e.pointerId; stick.setPointerCapture(e.pointerId); stickMove(e); glide = null; e.preventDefault(); });
+stick.addEventListener('pointermove', (e) => { if (e.pointerId === stickId) stickMove(e); });
+const endStick = (e) => { if (e.pointerId !== stickId) return; stickId = null; sx = sy = 0; knob.style.transform = ''; };
+stick.addEventListener('pointerup', endStick);
+stick.addEventListener('pointercancel', endStick);
+
+// storey buttons
+const levelsEl = document.getElementById('levels');
+LEVELS.forEach((l, i) => {
+  const b = document.createElement('button'); b.textContent = l.name;
+  b.addEventListener('click', () => { glide = null; teleport(LEVELS[i].p); });
+  levelsEl.appendChild(b);
+});
+
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
@@ -340,19 +442,28 @@ renderer.setAnimationLoop((time, frame) => {
       }
     }
   }
+  panel.visible = renderer.xr.isPresenting;           // the 3D panel is for the headset; on a screen the page has buttons
   if (!renderer.xr.isPresenting) {
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
-    const v = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
-    const f = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), r = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-    camera.position.addScaledVector(f, v * 2.5 * dt).addScaledVector(r, s * 2.5 * dt);
-    camera.position.y += ((keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0)) * 2 * dt;
+    const v = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) - sy, s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + sx;
+    if (v || s) glide = null;
+    if (glide) {
+      glide.t = Math.min(1, glide.t + dt / 0.45);
+      const k = glide.t * glide.t * (3 - 2 * glide.t);
+      camera.position.lerpVectors(glide.a, glide.b, k);
+      if (glide.t >= 1) glide = null;
+    } else {
+      const f = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), r = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      camera.position.addScaledVector(f, v * 2.5 * dt).addScaledVector(r, s * 2.5 * dt);
+      camera.position.y += ((keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0)) * 2 * dt;
+    }
   }
   renderer.render(scene, camera);
   if (renderer.xr.isPresenting) { xrFrames++; if (xrFrames === 1 || xrFrames === 30 || xrFrames === 300) log('VR-Bild ' + xrFrames); }
 });
 
 // for automated checks
-window.__haus = { look(y, p) { yaw = y; pitch = p; }, pick, step, teleport, LEVELS, scene, camera, renderer, get model() { return model; } };
+window.__haus = { look(y, p) { yaw = y; pitch = p; }, tapAt, pick, step, teleport, LEVELS, scene, camera, renderer, get model() { return model; } };
 </script>
 </body>
 </html>
